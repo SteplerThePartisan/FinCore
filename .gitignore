@@ -1,0 +1,11 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+# документ организаторов выдаётся отдельно и в репозиторий не попадает
+docs/requirements.md
+report.md
+report.json

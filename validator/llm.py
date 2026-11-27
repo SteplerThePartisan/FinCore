@@ -1,0 +1,108 @@
+"""Клиенты LLM: Gemini (облако) и Ollama (локально). Единый интерфейс generate_json."""
+import json
+import re
+import time
+import urllib.request
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def parse_json(text: str):
+    t = (text or "").strip()
+    t = re.sub(r"<think>.*?</think>", "", t, flags=re.S).strip()  # рассуждения Qwen
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t, flags=re.S).strip()
+    try:
+        return json.loads(t)
+    except json.JSONDecodeError:
+        m = re.search(r"[\{\[].*[\}\]]", t, flags=re.S)
+        if m:
+            return json.loads(m.group(0))
+        raise
+
+
+class BaseLLM:
+    name = "base"
+
+    def __init__(self, delay: float = 0.0, retries: int = 5):
+        self.delay = delay
+        self.retries = retries
+        self.calls = 0
+
+    def _call(self, system: str, user: str) -> str:  # pragma: no cover
+        raise NotImplementedError
+
+    def generate_json(self, agent: str, system: str, user: str):
+        last = None
+        for attempt in range(self.retries):
+            try:
+                raw = self._call(system, user)
+                data = parse_json(raw)
+                self.calls += 1
+                if self.delay:
+                    time.sleep(self.delay)
+                return data
+            except Exception as e:  # лимиты, 5xx, битый JSON - повторяем с паузой
+                last = e
+                msg = str(e)
+                limited = any(x in msg for x in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500"))
+                wait = min(60, 5 * 2 ** attempt) if limited else 2 * (attempt + 1)
+                print(f"  ! [{agent}] попытка {attempt + 1}/{self.retries} не удалась: {msg[:160]}. Жду {wait} с")
+                time.sleep(wait)
+        raise LLMError(f"Агент «{agent}»: не удалось получить ответ модели: {last}")
+
+
+class GeminiLLM(BaseLLM):
+    def __init__(self, api_key: str, model: str, **kw):
+        super().__init__(**kw)
+        if not api_key:
+            raise LLMError("Не задан GEMINI_API_KEY. Скопируйте .env.example в .env и вставьте ключ.")
+        from google import genai
+        from google.genai import types
+
+        self._types = types
+        self.client = genai.Client(api_key=api_key)
+        self.model = model
+        self.name = f"gemini:{model}"
+
+    def _call(self, system: str, user: str) -> str:
+        cfg = self._types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=0.1,
+            response_mime_type="application/json",
+            max_output_tokens=32768,
+        )
+        r = self.client.models.generate_content(model=self.model, contents=user, config=cfg)
+        if not r.text:
+            raise ValueError("пустой ответ модели")
+        return r.text
+
+
+class OllamaLLM(BaseLLM):
+    def __init__(self, host: str, model: str, **kw):
+        super().__init__(**kw)
+        self.host = host.rstrip("/")
+        self.model = model
+        self.name = f"ollama:{model}"
+
+    def _call(self, system: str, user: str) -> str:
+        body = json.dumps({
+            "model": self.model,
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {"temperature": 0.1, "num_ctx": 32768},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }).encode("utf-8")
+        req = urllib.request.Request(f"{self.host}/api/chat", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=900) as resp:
+            return json.loads(resp.read().decode("utf-8"))["message"]["content"]
+
+
+def make_llm(cfg) -> BaseLLM:
+    if cfg.provider == "ollama":
+        return OllamaLLM(cfg.ollama_host, cfg.ollama_model, delay=0.0)
+    if cfg.provider == "gemini":
+        return GeminiLLM(cfg.gemini_api_key, cfg.gemini_model, delay=cfg.delay)
+    raise LLMError(f"Неизвестный провайдер: {cfg.provider}")
