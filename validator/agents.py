@@ -85,8 +85,14 @@ def extract_requirements(llm, doc):
         key = " ".join(str(r["quote"]).lower().split())
         if key in seen:
             continue
-        if not doc.verify_strict(str(r["quote"])):
-            continue  # требование, которого нет в документе дословно (выдумано/склеено моделью), не берём
+        q = str(r["quote"])
+        if not doc.verify_strict(q):
+            st = doc.verify_quote(q)
+            # не берём: цитаты нет в документе вовсе, либо это «похожая» строка таблицы
+            # (склейка двух строк моделью, как выдуманный R-24 в v1.7). Обычный текст с мелкими
+            # отличиями (пробелы, кавычки, перенос) оставляем - иначе теряются настоящие требования.
+            if st == "missing" or q.lstrip().startswith("|"):
+                continue
         seen.add(key)
         rid = f"R-{len(reqs) + 1:02d}"
         quote = str(r["quote"]).strip()
