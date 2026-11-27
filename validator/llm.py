@@ -138,9 +138,54 @@ class OllamaLLM(BaseLLM):
             return json.loads(resp.read().decode("utf-8"))["message"]["content"]
 
 
+class FallbackLLM(BaseLLM):
+    """Основная модель + резервная. Резерв вызывается ТОЛЬКО для того запроса, на котором
+    основная модель исчерпала попытки (сбой сервера, битый JSON и т.п.)."""
+
+    def __init__(self, primary: BaseLLM, backup: BaseLLM, log=print):
+        super().__init__()
+        self.primary, self.backup, self.log = primary, backup, log
+        self.fallback_agents = []
+
+    @property
+    def name(self):
+        used = f", использован {len(self.fallback_agents)} раз" if self.fallback_agents else ", не понадобился"
+        return f"{self.primary.name} (резерв: {self.backup.name}{used})"
+
+    @property
+    def calls(self):
+        return self.primary.calls + self.backup.calls
+
+    @calls.setter
+    def calls(self, v):  # BaseLLM.__init__ присваивает calls = 0
+        pass
+
+    def generate_json(self, agent, system, user):
+        try:
+            return self.primary.generate_json(agent, system, user)
+        except LLMError as e:
+            self.log(f"  ↪ [{agent}] основная модель не справилась ({str(e)[:80]}), отвечает резерв {self.backup.name}")
+            self.fallback_agents.append(agent)
+            return self.backup.generate_json(agent, system, user)
+
+
+def _single(cfg, provider, retries=5):
+    if provider == "ollama":
+        return OllamaLLM(cfg.ollama_host, cfg.ollama_model, delay=0.0, retries=retries)
+    if provider == "gemini":
+        return GeminiLLM(cfg.gemini_api_key, cfg.gemini_model, delay=cfg.delay, retries=retries)
+    raise LLMError(f"Неизвестный провайдер: {provider}")
+
+
 def make_llm(cfg) -> BaseLLM:
-    if cfg.provider == "ollama":
-        return OllamaLLM(cfg.ollama_host, cfg.ollama_model, delay=0.0)
-    if cfg.provider == "gemini":
-        return GeminiLLM(cfg.gemini_api_key, cfg.gemini_model, delay=cfg.delay)
-    raise LLMError(f"Неизвестный провайдер: {cfg.provider}")
+    fb = (getattr(cfg, "fallback", "") or "").lower()
+    if not fb or fb == cfg.provider:
+        return _single(cfg, cfg.provider)
+    # с резервом основной модели даём меньше попыток: дальше быстрее ответит резерв
+    primary = _single(cfg, cfg.provider, retries=3)
+    try:
+        backup = _single(cfg, fb, retries=4)
+    except LLMError as e:  # нет ключа для резерва - работаем без него, а не падаем
+        print(f"Резервная модель недоступна ({e}); работаю без резерва.")
+        return primary
+    return FallbackLLM(primary, backup)

@@ -69,10 +69,15 @@ def extract_requirements(llm, doc):
         f"Документ «{doc.name}». Строки пронумерованы как [L<номер>].\n\n{doc.numbered}",
     )
     raw = _as_list(data, "requirements")
-    reqs = []
+    reqs, seen = [], set()
     for r in raw:
         if not isinstance(r, dict) or not str(r.get("quote") or "").strip():
             continue
+        # модель может «зациклиться» и выписать список повторно - одно место документа = одно требование
+        key = " ".join(str(r["quote"]).lower().split())
+        if key in seen:
+            continue
+        seen.add(key)
         rid = f"R-{len(reqs) + 1:02d}"
         quote = str(r["quote"]).strip()
         doc_id = r.get("doc_id")
@@ -95,6 +100,8 @@ def extract_requirements(llm, doc):
                 q = str(e.get("quote") or "")
                 empty.append({"section": str(e.get("section") or ""), "quote": q, "line": doc.locate(q) or e.get("line")})
     title = data.get("document_title") if isinstance(data, dict) else None
+    if isinstance(data, dict) and data.get("_salvaged"):
+        title = title or None  # ответ был оборван: название могло потеряться
     return {"title": title or doc.name, "requirements": reqs, "empty_sections": empty}
 
 

@@ -25,9 +25,12 @@ def main(argv=None) -> int:
     ap.add_argument("--batch-size", type=int, help="сколько требований проверять за один запрос")
     ap.add_argument("--delay", type=float, help="пауза между запросами, сек")
     ap.add_argument("--no-json", action="store_true", help="не сохранять машиночитаемый <отчёт>.json")
+    ap.add_argument("--fallback", choices=["gemini", "ollama", "none"],
+                    help="резервный провайдер: отвечает только если основная модель не справилась (по умолчанию из .env FALLBACK_PROVIDER)")
     args = ap.parse_args(argv)
 
-    cfg = load_config(args.provider, args.model, args.delay, args.batch_size)
+    fb = None if args.fallback is None else ("" if args.fallback == "none" else args.fallback)
+    cfg = load_config(args.provider, args.model, args.delay, args.batch_size, fb)
     try:
         doc = load_document(args.input)
         llm = make_llm(cfg)

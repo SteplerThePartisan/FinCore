@@ -65,6 +65,14 @@ ollama pull qwen3.5:9b
 python main.py docs/requirements.md report.md --provider ollama --model fincore-qwen:latest --batch-size 2
 ```
 
+**Резервная модель.** Если основная локальная модель не справилась с запросом (сервер Ollama упал, ответ не разобрать после попыток), этот один запрос выполняет облачный Gemini:
+
+```bash
+python main.py docs/requirements.md report.md --provider ollama --model fincore-qwen:latest --fallback gemini
+```
+
+Нужен `GEMINI_API_KEY` в `.env` (или `FALLBACK_PROVIDER=gemini` там же вместо флага). В облако уходит только тот запрос, на котором сломалась локальная модель. В паспорте отчёта видно, понадобился ли резерв и сколько раз.
+
 Нужно около 8–16 ГБ памяти. Для небольших моделей ставьте `--batch-size 1` или `2`: так модель внимательнее к каждому требованию.
 Если модель всё же пропустит требование в пакете, агент автоматически перепроверит его отдельным запросом.
 

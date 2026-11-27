@@ -14,15 +14,16 @@ class Config:
     ollama_model: str = "qwen2.5:14b"
     delay: float = 2.0
     batch_size: int = 6
+    fallback: str = ""  # резервный провайдер (например, gemini), вызывается только при сбое основного
 
     @property
-    def model_label(self) -> str:
+    def model_label(self) -> str:  # noqa: D401
         if self.provider == "ollama":
             return f"ollama:{self.ollama_model}"
         return f"gemini:{self.gemini_model}"
 
 
-def load_config(provider=None, model=None, delay=None, batch_size=None) -> Config:
+def load_config(provider=None, model=None, delay=None, batch_size=None, fallback=None) -> Config:
     load_dotenv(override=True)
     cfg = Config(
         provider=(provider or os.getenv("LLM_PROVIDER", "gemini")).lower(),
@@ -32,6 +33,7 @@ def load_config(provider=None, model=None, delay=None, batch_size=None) -> Confi
         ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
         delay=float(os.getenv("REQUEST_DELAY_SEC", "2")),
         batch_size=int(os.getenv("BATCH_SIZE", "6")),
+        fallback=(fallback if fallback is not None else os.getenv("FALLBACK_PROVIDER", "")).lower(),
     )
     if model:
         if cfg.provider == "ollama":

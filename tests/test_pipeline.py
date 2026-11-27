@@ -228,3 +228,42 @@ class CriticVotingTest(unittest.TestCase):
         self.assertEqual(cr["dropped"], [])
         self.assertEqual(len(result["set_findings"]["set"]["issues"]), 1)
         self.assertEqual(len(result["questions"]), 1)
+
+
+class FallbackTest(unittest.TestCase):
+    def test_backup_answers_only_when_primary_fails(self):
+        from validator.llm import FallbackLLM, LLMError
+
+        class Broken(BaseLLM):
+            name = "ollama:broken"
+
+            def generate_json(self, agent, system, user):
+                if agent == "clarifier":
+                    raise LLMError("битый JSON")
+                return FakeLLM().generate_json(agent, system, user)
+
+        class Backup(FakeLLM):
+            name = "gemini:backup"
+
+        llm = FallbackLLM(Broken(), Backup(), log=lambda *a: None)
+        doc = load_document(str(FIXTURE))
+        result = pipeline.run(doc, llm, Config(batch_size=2), log=lambda *_: None)
+        self.assertEqual(llm.fallback_agents, ["clarifier"])
+        self.assertIn("резерв: gemini:backup", result["meta"]["model"])
+        self.assertTrue(result["questions"])
+
+
+class ExtractorLoopTest(unittest.TestCase):
+    def test_repeated_requirements_are_collapsed(self):
+        from validator import agents
+
+        class Looping(BaseLLM):
+            name = "fake:loop"
+
+            def generate_json(self, agent, system, user):
+                one = [{"doc_id": "Ф-3", "quote": "максимум один такой push за календарный месяц"},
+                       {"doc_id": None, "quote": "Сервис передаёт push на отправку в течение минуты"}]
+                return {"requirements": one * 3, "_salvaged": True}  # модель повторила список трижды
+
+        ex = agents.extract_requirements(Looping(), load_document(str(FIXTURE)))
+        self.assertEqual(len(ex["requirements"]), 2)

@@ -147,6 +147,7 @@ def run(doc, llm, cfg, log=print):
     result["summary"] = build_summary(result)
     log("[9/9] Агент итогового заключения…")
     result["verdict"] = agents.final_verdict(llm, result["summary"], result)
+    result["meta"]["model"] = llm.name  # в конце: видно, понадобился ли резервный провайдер
     result["meta"]["llm_calls"] = llm.calls
     result["meta"]["seconds"] = round((datetime.datetime.now() - started).total_seconds())
     return result
