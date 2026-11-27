@@ -1,4 +1,4 @@
-.env
+﻿.env
 .venv/
 venv/
 __pycache__/
@@ -7,8 +7,10 @@ __pycache__/
 .vscode/
 # документ организаторов выдаётся отдельно и в репозиторий не попадает
 docs/requirements.md
-report.md
-report.json
 
 report_local.*
 demo_report.*
+report_local.*
+demo_report.*
+report_demo.*
+report_v18.*

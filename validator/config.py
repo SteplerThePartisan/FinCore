@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 class Config:
     provider: str = "gemini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.6-flash"
     ollama_host: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:14b"
     delay: float = 2.0
@@ -28,7 +28,7 @@ def load_config(provider=None, model=None, delay=None, batch_size=None, fallback
     cfg = Config(
         provider=(provider or os.getenv("LLM_PROVIDER", "gemini")).lower(),
         gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.6-flash"),
         ollama_host=os.getenv("OLLAMA_HOST", "http://localhost:11434"),
         ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
         delay=float(os.getenv("REQUEST_DELAY_SEC", "2")),
