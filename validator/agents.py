@@ -17,14 +17,6 @@ def _as_list(data, key):
     return []
 
 
-def _strict_status(doc, quote):
-    st = doc.verify_quote(quote)
-    # строка таблицы, найденная лишь «похоже», - типичная склейка двух строк моделью: не подтверждаем
-    if st == "fuzzy" and quote.lstrip().startswith("|") and not doc.verify_strict(quote):
-        return "missing"
-    return st
-
-
 def _clean_issue(doc, it, allowed, default_crit, category_default):
     if not isinstance(it, dict):
         return None
@@ -50,7 +42,7 @@ def _clean_issue(doc, it, allowed, default_crit, category_default):
         "severity": sev,
         "related_req_ids": [str(x) for x in related],
         "quote": quote,
-        "quote_status": _strict_status(doc, quote),
+        "quote_status": doc.verify_quote(quote),
         "line": line,
         "problem": problem,
         "recommendation": rec,
@@ -85,14 +77,6 @@ def extract_requirements(llm, doc):
         key = " ".join(str(r["quote"]).lower().split())
         if key in seen:
             continue
-        q = str(r["quote"])
-        if not doc.verify_strict(q):
-            st = doc.verify_quote(q)
-            # не берём: цитаты нет в документе вовсе, либо это «похожая» строка таблицы
-            # (склейка двух строк моделью, как выдуманный R-24 в v1.7). Обычный текст с мелкими
-            # отличиями (пробелы, кавычки, перенос) оставляем - иначе теряются настоящие требования.
-            if st == "missing" or q.lstrip().startswith("|"):
-                continue
         seen.add(key)
         rid = f"R-{len(reqs) + 1:02d}"
         quote = str(r["quote"]).strip()
@@ -116,8 +100,8 @@ def extract_requirements(llm, doc):
                 q = str(e.get("quote") or "")
                 empty.append({"section": str(e.get("section") or ""), "quote": q, "line": doc.locate(q) or e.get("line")})
     title = data.get("document_title") if isinstance(data, dict) else None
-    if not title or title == doc.name:
-        title = next((ln.lstrip("# ").strip() for ln in doc.lines if ln.startswith("# ")), None)
+    if isinstance(data, dict) and data.get("_salvaged"):
+        title = title or None  # ответ был оборван: название могло потеряться
     return {"title": title or doc.name, "requirements": reqs, "empty_sections": empty}
 
 

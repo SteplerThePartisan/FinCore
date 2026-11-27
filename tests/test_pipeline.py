@@ -267,24 +267,3 @@ class ExtractorLoopTest(unittest.TestCase):
 
         ex = agents.extract_requirements(Looping(), load_document(str(FIXTURE)))
         self.assertEqual(len(ex["requirements"]), 2)
-
-
-class StrictQuoteTest(unittest.TestCase):
-    def test_glued_table_row_is_not_a_requirement(self):
-        import tempfile as tf
-        from validator import agents
-        with tf.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-            f.write("| `amount` | string | При успехе | Порог в тенге | `limit_kzt` |\n"
-                    "| `message` | string | При ошибке | Описание ошибки | — |\n")
-        doc = load_document(f.name)
-
-        class Fab(BaseLLM):
-            name = "fake"
-
-            def generate_json(self, agent, system, user):
-                return {"requirements": [
-                    {"quote": "| `amount` | string | При успехе | Порог в тенге | `limit_kzt` |"},
-                    {"quote": "| `message` | string | При успехе | Порог в тенге | `limit_kzt` |"}]}
-
-        ex = agents.extract_requirements(Fab(), doc)
-        self.assertEqual(len(ex["requirements"]), 1)

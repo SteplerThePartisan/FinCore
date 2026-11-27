@@ -1,6 +1,5 @@
 """Оркестратор: последовательно запускает агентов и собирает общий результат."""
 import datetime
-import re
 import subprocess
 from pathlib import Path
 
@@ -118,26 +117,6 @@ def run(doc, llm, cfg, log=print):
 
     log("[3/9] Агент-ревьюер набора: непротиворечивость, полнота, трассируемость…")
     result["set_findings"]["set"] = agents.review_set(llm, doc, reqs)
-    # Ревьюер набора иногда повторяет проверку ОТДЕЛЬНЫХ требований шаблонными «не указано, что
-    # делать, если…». Замечание о полноте/реализуемости/понятности ОДНОГО требования, у которого уже
-    # есть замечания поревьюера требований, - повтор; набору оставляем межтребовательные проблемы.
-    sset0 = result["set_findings"]["set"]
-    single = ("complete", "feasible", "comprehensible")
-    keep, dropped_n = [], 0
-    for it in sset0["issues"]:
-        rel = it.get("related_req_ids") or []
-        own = {rel[0]} | {r["doc_id"] for r in reqs if rel and r["id"] == rel[0] and r["doc_id"]}
-        mentioned = set(re.findall(r"\b(?:R-\d+|Ф-\d+)", it["problem"]))
-        cross = bool(mentioned - own)  # ссылается на другое требование - это уже проблема набора
-        if (it["criterion"] in single and len(rel) == 1 and rel[0] in req_reviews
-                and req_reviews[rel[0]]["issues"] and not cross):
-            dropped_n += 1
-            continue
-        keep.append(it)
-    for n, it in enumerate(keep, 1):
-        it["id"] = f"S-{n:02d}"
-    sset0["issues"] = keep
-    sset0["duplicates_removed"] = sset0.get("duplicates_removed", 0) + dropped_n
     log("[4/9] Агент-охотник за противоречиями (каждое - с двумя проверенными цитатами)…")
     try:
         extra, removed = agents.hunt_contradictions(llm, doc, reqs, result["set_findings"]["set"]["issues"])

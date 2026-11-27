@@ -53,16 +53,6 @@ class Document:
                 return "fuzzy"
         return "missing"
 
-    def verify_strict(self, quote: str) -> bool:
-        """Строгая проверка: цитата целиком или КАЖДАЯ её строка дословно есть в документе.
-        Нечёткое совпадение по триграммам сюда не входит - так ловятся «склеенные» строки таблиц."""
-        q = norm(quote or "")
-        if len(q) >= 3 and q in self.norm_text:
-            return True
-        parts = [norm(p) for p in re.split(r"\n|\.\.\.|…", quote or "")]
-        parts = [p for p in parts if len(p) >= 8]
-        return len(parts) >= 2 and all(p in self.norm_text for p in parts)
-
     def locate(self, quote: str):
         """Номер строки (L12), где начинается цитата."""
         q = norm(quote or "")

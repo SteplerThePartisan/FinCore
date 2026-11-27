@@ -9,3 +9,6 @@ __pycache__/
 docs/requirements.md
 report.md
 report.json
+
+report_local.*
+demo_report.*
