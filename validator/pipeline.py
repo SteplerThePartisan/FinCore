@@ -88,14 +88,14 @@ def build_summary(result):
 
 def run(doc, llm, cfg, log=print):
     started = datetime.datetime.now()
-    log("[1/7] Агент-нарезчик: выделяю отдельные требования…")
+    log("[1/9] Агент-нарезчик: выделяю отдельные требования…")
     ex = agents.extract_requirements(llm, doc)
     reqs = ex["requirements"]
     if not reqs:
         raise RuntimeError("Не удалось выделить ни одного требования. Проверьте документ и модель.")
     log(f"      найдено требований: {len(reqs)}")
 
-    log("[2/7] Агент-ревьюер: проверяю каждое требование по критериям ISO 29148…")
+    log("[2/9] Агент-ревьюер: проверяю каждое требование по критериям ISO 29148…")
     req_reviews = agents.review_requirements(llm, doc, reqs, cfg.batch_size, log)
 
     result = {
@@ -115,19 +115,37 @@ def run(doc, llm, cfg, log=print):
         "set_findings": {},
     }
 
-    log("[3/7] Агент-ревьюер набора: непротиворечивость, полнота, трассируемость…")
+    log("[3/9] Агент-ревьюер набора: непротиворечивость, полнота, трассируемость…")
     result["set_findings"]["set"] = agents.review_set(llm, doc, reqs)
-    log("[4/7] Агент-ревьюер интеграций и API…")
-    kept = list(result["set_findings"]["set"]["issues"])
+    log("[4/9] Агент-охотник за противоречиями (каждое - с двумя проверенными цитатами)…")
+    try:
+        extra, removed = agents.hunt_contradictions(llm, doc, reqs, result["set_findings"]["set"]["issues"])
+    except Exception as e:  # отдельный агент не должен ронять весь прогон
+        log(f"    ! охотник не ответил: {str(e)[:100]}")
+        extra, removed = [], 0
+    sset = result["set_findings"]["set"]
+    for c in extra:
+        c["id"] = f"S-{len(sset['issues']) + 1:02d}"
+        sset["issues"].append(c)
+    sset["duplicates_removed"] = sset.get("duplicates_removed", 0) + removed
+    log(f"      подтверждённых противоречий: {len(extra)}")
+    log("[5/9] Агент-ревьюер интеграций и API…")
+    kept = list(sset["issues"])
     result["set_findings"]["interface"] = agents.review_interfaces(llm, doc, reqs, kept)
     kept += result["set_findings"]["interface"]["issues"]
-    log("[5/7] Агент отраслевых рисков финтеха…")
+    log("[6/9] Агент отраслевых рисков финтеха…")
     result["set_findings"]["fintech"] = agents.review_fintech(llm, doc, reqs, kept)
 
-    result["summary"] = build_summary(result)
-    log("[6/7] Агент уточняющих вопросов…")
+    log("[7/9] Агент уточняющих вопросов…")
     result["questions"] = agents.ask_clarifying_questions(llm, result, doc)
-    log("[7/7] Агент итогового заключения…")
+
+    log("[8/9] Финальный агент-критик: проверяю замечания и вопросы всех агентов (2 независимых прохода)…")
+    result["critic"] = agents.critic_review(llm, doc, result, log)
+    log(f"      снято замечаний: {len(result['critic']['dropped'])}, понижено: {len(result['critic']['downgraded'])}, "
+        f"снято вопросов: {len(result['critic'].get('questions_dropped', []))}")
+
+    result["summary"] = build_summary(result)
+    log("[9/9] Агент итогового заключения…")
     result["verdict"] = agents.final_verdict(llm, result["summary"], result)
     result["meta"]["llm_calls"] = llm.calls
     result["meta"]["seconds"] = round((datetime.datetime.now() - started).total_seconds())

@@ -65,7 +65,7 @@ def render(result) -> str:
         f"| Объём документа | {m['lines']} непустых строк |",
         f"| Запросов к модели / время | {m.get('llm_calls', '-')} / {m.get('seconds', '-')} с |",
         f"| Проверка цитат | дословно найдено {q['exact']} из {q_total}, с отличиями {q['fuzzy']}, не найдено {q['missing']} |",
-        f"| Контроль качества | удалено повторов: {s.get('duplicates_removed', 0)}; замечаний без подтверждённой цитаты (не входят в статистику): {s.get('unconfirmed_total', 0)} |",
+        f"| Контроль качества | удалено повторов: {s.get('duplicates_removed', 0)}; замечаний без подтверждённой цитаты (не входят в статистику): {s.get('unconfirmed_total', 0)}; снято критиком: {len((result.get('critic') or {}).get('dropped', []))}, понижено: {len((result.get('critic') or {}).get('downgraded', []))}, снято вопросов: {len((result.get('critic') or {}).get('questions_dropped', []))} |",
         "| Критерии | ISO/IEC/IEEE 29148:2018 (п. 5.2.5, 5.2.6), IEEE Std 830-1998 (п. 4.3) |",
     ]
     L.append("")
@@ -127,8 +127,20 @@ def render(result) -> str:
     L += [_issue_md(i) for i in sf["interface"]["issues"]] or ["Замечаний нет."]
     L.append("\n### 4.4. Отраслевые риски финтеха\n")
     L += [_issue_md(i) for i in sf["fintech"]["issues"]] or ["Замечаний нет."]
+    cr = result.get("critic") or {}
+    if cr.get("dropped") or cr.get("downgraded") or cr.get("questions_dropped"):
+        L.append("\n### 4.5. Перепроверка агентом-критиком\n")
+        L.append("Финальный агент-критик в двух независимых проходах сверил critical- и major-замечания и вопросы с текстом документа; изменение применялось только при согласии обоих проходов. "
+                 "Снятые замечания в статистику не входят и приведены здесь для прозрачности.\n")
+        for d in cr.get("dropped", []):
+            dup = f" (повтор {d['duplicate_of']})" if d.get("duplicate_of") else ""
+            L.append(f"- ✂️ Снято `{d['id']}`{dup}: {_c(d['problem'])} — _причина: {_c(d['reason'])}_")
+        for d in cr.get("downgraded", []):
+            L.append(f"- ↘️ `{d['id']}`: {SEVERITY_RU.get(d['from'], d['from'])} → {SEVERITY_RU.get(d['to'], d['to'])} — _{_c(d['reason'])}_")
+        for d in cr.get("questions_dropped", []):
+            L.append(f"- ❔ Снят вопрос «{_c(d['question'])}» — _{_c(d['reason'])}_")
     if sf["set"]["checklist"]:
-        L.append("\n### 4.5. Чек-лист ревью из документа (оценка по фактическому содержимому)\n")
+        L.append("\n### 4.6. Чек-лист ревью из документа (оценка по фактическому содержимому)\n")
         L.append("| Пункт чек-листа | Оценка агента | Комментарий |\n|---|---|---|")
         for c in sf["set"]["checklist"]:
             L.append(f"| {_c(c['item'])} | {CHECK_RU[c['status']]} | {_c(c['comment'])} |")

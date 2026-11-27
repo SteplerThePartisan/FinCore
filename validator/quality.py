@@ -29,6 +29,10 @@ def is_duplicate(issue, kept):
             continue
         if issue["problem"] == k["problem"] or _similar(issue["problem"], k["problem"]):
             return True
+        # то же место, тот же критерий и те же связанные требования - одна и та же проблема
+        if (issue.get("criterion") == k.get("criterion") and issue.get("related_req_ids")
+                and sorted(issue["related_req_ids"]) == sorted(k.get("related_req_ids") or [])):
+            return True
     return False
 
 
@@ -72,3 +76,8 @@ def filter_related(ids, valid_ids):
 def is_confirmed(issue):
     """Замечание подтверждено, если его цитата найдена в документе."""
     return issue.get("quote_status") in ("exact", "fuzzy")
+
+
+def norm_eq(a, b):
+    """Одна и та же цитата (с точностью до пробелов и регистра)."""
+    return " ".join((a or "").lower().split()) == " ".join((b or "").lower().split())

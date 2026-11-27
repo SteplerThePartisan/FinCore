@@ -9,6 +9,40 @@ class LLMError(RuntimeError):
     pass
 
 
+_LIST_KEYS = ("requirements", "empty_sections", "reviews", "issues", "missing_requirements",
+              "checklist_review", "questions", "top_fixes", "verdicts")
+
+
+def salvage_json(text: str):
+    """Достаёт целые элементы списков из оборванного/зациклившегося JSON-ответа."""
+    dec = json.JSONDecoder()
+    out = {}
+    for key in _LIST_KEYS:
+        m = re.search(r'"%s"\s*:\s*\[' % key, text)
+        if not m:
+            continue
+        pos, items = m.end(), []
+        while True:
+            while pos < len(text) and text[pos] in " \t\r\n,":
+                pos += 1
+            if pos >= len(text) or text[pos] != "{":
+                break
+            try:
+                obj, pos = dec.raw_decode(text, pos)
+            except json.JSONDecodeError:
+                break
+            items.append(obj)
+        if items:
+            out[key] = items
+    m = re.search(r'"rationale"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    if m:
+        out["rationale"] = json.loads('"' + m.group(1) + '"')
+    if not out:
+        raise ValueError("ответ модели не содержит разборчивого JSON")
+    out["_salvaged"] = True
+    return out
+
+
 def parse_json(text: str):
     t = (text or "").strip()
     t = re.sub(r"<think>.*?</think>", "", t, flags=re.S).strip()  # рассуждения Qwen
@@ -18,8 +52,11 @@ def parse_json(text: str):
     except json.JSONDecodeError:
         m = re.search(r"[\{\[].*[\}\]]", t, flags=re.S)
         if m:
-            return json.loads(m.group(0))
-        raise
+            try:
+                return json.loads(m.group(0))
+            except json.JSONDecodeError:
+                pass
+        return salvage_json(t)
 
 
 class BaseLLM:
@@ -92,7 +129,8 @@ class OllamaLLM(BaseLLM):
             "stream": False,
             "think": False,
             "format": "json",
-            "options": {"temperature": 0.1, "num_ctx": 32768},
+            # num_predict - потолок длины ответа: защита от «зацикливания» модели
+            "options": {"temperature": 0.1, "num_ctx": 32768, "num_predict": 8192},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }).encode("utf-8")
         req = urllib.request.Request(f"{self.host}/api/chat", data=body, headers={"Content-Type": "application/json"})

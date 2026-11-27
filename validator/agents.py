@@ -218,6 +218,34 @@ def review_set(llm, doc, reqs):
     return _set_level(llm, doc, reqs, "set_reviewer", prompts.SET_REVIEWER, SET_CRITERIA, "consistent", "set", "S")
 
 
+def hunt_contradictions(llm, doc, reqs, kept):
+    """Узкий агент: только противоречия, каждое с ДВУМЯ цитатами; обе проверяются кодом."""
+    user = (f"ПОЛНЫЙ ДОКУМЕНТ:\n{doc.numbered}\n\n"
+            f"ВЫДЕЛЕННЫЕ ТРЕБОВАНИЯ (id в отчёте):\n{_reqs_json(reqs)}")
+    data = llm.generate_json("contradiction_hunter", prompts.CONTRADICTION_HUNTER, user)
+    valid = {r["id"] for r in reqs}
+    found = []
+    for it in _as_list(data, "issues"):
+        if not isinstance(it, dict):
+            continue
+        q2 = str(it.get("quote2") or "").strip()
+        c = _clean_issue(doc, it, ("consistent",), "consistent", "set")
+        if not c or not c["problem"] or not q2:
+            continue
+        st2 = doc.verify_quote(q2)
+        if c["quote_status"] == "missing" or st2 == "missing" or quality.norm_eq(c["quote"], q2):
+            continue  # противоречие без двух реальных разных мест - не принимаем
+        if c["severity"] == "minor":
+            c["severity"] = "major"
+        line2 = doc.locate(q2)
+        c["problem"] = (f"{c['problem']} Второе место{(' (строка ' + line2 + ')') if line2 else ''}: «{q2[:200]}».")
+        c["related_req_ids"] = quality.filter_related(c["related_req_ids"], valid)
+        c["evidence"] = "two_quotes"
+        found.append(c)
+    issues, removed = quality.dedupe_issues(found, kept)
+    return issues, removed
+
+
 def review_interfaces(llm, doc, reqs, kept=None):
     allowed = ("consistent", "complete", "unambiguous", "correct", "verifiable", "feasible")
     return _set_level(llm, doc, reqs, "interface_reviewer", prompts.INTERFACE_REVIEWER, allowed, "correct", "integration", "I", kept)
@@ -226,6 +254,107 @@ def review_interfaces(llm, doc, reqs, kept=None):
 def review_fintech(llm, doc, reqs, kept=None):
     allowed = ("complete", "correct", "feasible", "consistent")
     return _set_level(llm, doc, reqs, "fintech_reviewer", prompts.FINTECH_REVIEWER, allowed, "complete", "money", "F", kept)
+
+
+# ---------- Агент-критик: перепроверка найденных замечаний ----------
+def _all_issue_refs(result):
+    """Пары (id, issue) для всех подтверждённых замечаний: R-03#1, S-02, I-01, F-05..."""
+    refs = []
+    for rid, rv in result["req_reviews"].items():
+        for n, it in enumerate(rv["issues"], 1):
+            refs.append((f"{rid}#{n}", it))
+    for key in ("set", "interface", "fintech"):
+        for it in result["set_findings"][key]["issues"]:
+            refs.append((it["id"], it))
+    return [(i, it) for i, it in refs if quality.is_confirmed(it)]
+
+
+def _critic_vote(llm, doc, payload_issues, payload_q):
+    user = (f"ДОКУМЕНТ:\n{doc.numbered}\n\nЗАМЕЧАНИЯ ДЛЯ ПРОВЕРКИ (JSON):\n"
+            + json.dumps(payload_issues, ensure_ascii=False)
+            + "\n\nВОПРОСЫ АВТОРУ ДЛЯ ПРОВЕРКИ (JSON):\n" + json.dumps(payload_q, ensure_ascii=False))
+    data = llm.generate_json("critic", prompts.CRITIC, user)
+    out = {}
+    for v in _as_list(data, "verdicts"):
+        if isinstance(v, dict) and v.get("id"):
+            out[str(v["id"]).strip()] = v
+    return out
+
+
+def critic_review(llm, doc, result, log=print, limit=40):
+    """Финальный агент-критик: проверяет ВСЁ, что сделали остальные (замечания и вопросы).
+
+    Надёжность: два независимых прохода (прямой и обратный порядок). Изменение применяется,
+    только если ОБА прохода согласны. Критик может только снять или понизить - добавить
+    новое или повысить важность он не может, поэтому не способен внести новую галлюцинацию.
+    При сбое или подозрительно массовом отклонении всё остаётся как было."""
+    empty = {"dropped": [], "downgraded": [], "questions_dropped": []}
+    refs = [(i, it) for i, it in _all_issue_refs(result) if it["severity"] != "minor"]
+    order = {"critical": 0, "major": 1}
+    refs.sort(key=lambda x: order[x[1]["severity"]])
+    refs = refs[:limit]
+    qs = result.get("questions") or []
+    qrefs = [(f"Q{n}", q) for n, q in enumerate(qs, 1)]
+    if not refs and not qrefs:
+        return empty
+    p_issues = [{"id": i, "severity": it["severity"], "criterion": it["criterion"], "line": it["line"],
+                 "quote": it["quote"][:200], "problem": it["problem"][:600]} for i, it in refs]
+    p_q = [{"id": i, "question": q["question"][:400]} for i, q in qrefs]
+    votes = []
+    for n, (pi, pq) in enumerate(((p_issues, p_q), (p_issues[::-1], p_q[::-1])), 1):
+        try:
+            votes.append(_critic_vote(llm, doc, pi, pq))
+        except Exception as e:
+            log(f"    ! проход критика {n} не удался: {str(e)[:100]}")
+    if len(votes) < 2:
+        log("    ! нет двух согласованных проходов - критик ничего не меняет")
+        return dict(empty, skipped=True)
+    v1, v2 = votes
+    by_id = dict(refs)
+    agreed_drop = [i for i in by_id if v1.get(i, {}).get("action") == "drop" and v2.get(i, {}).get("action") == "drop"]
+    if len(agreed_drop) > max(3, len(refs) // 2):
+        log(f"    ! критик хотел снять {len(agreed_drop)} из {len(refs)} - решения отклонены как ненадёжные")
+        return dict(empty, skipped=True)
+    rank = {"critical": 0, "major": 1, "minor": 2}
+    dropped, downgraded = [], []
+    for i, it in by_id.items():
+        a, b = v1.get(i, {}), v2.get(i, {})
+        reason = str(a.get("reason") or b.get("reason") or "").strip()[:300]
+        if i in agreed_drop:
+            it["rejected"] = True
+            dup = str(a.get("duplicate_of") or b.get("duplicate_of") or "").strip()
+            dropped.append({"id": i, "severity": it["severity"], "problem": it["problem"][:200],
+                            "reason": reason, "duplicate_of": dup if dup in by_id else ""})
+        elif a.get("action") in ("downgrade", "drop") and b.get("action") in ("downgrade", "drop"):
+            # оба прохода считают важность завышенной - берём более мягкое понижение
+            cands = [x.get("new_severity") for x in (a, b) if x.get("new_severity") in ("major", "minor")] or ["major"]
+            new = min(cands, key=lambda x: rank[x])
+            if rank[new] > rank[it["severity"]]:
+                downgraded.append({"id": i, "from": it["severity"], "to": new, "reason": reason})
+                it["severity"] = new
+    for rv in result["req_reviews"].values():
+        rv["issues"] = [x for x in rv["issues"] if not x.get("rejected")]
+    for key in ("set", "interface", "fintech"):
+        sf = result["set_findings"][key]
+        sf["issues"] = [x for x in sf["issues"] if not x.get("rejected")]
+    # вопросы: снимаем, если оба прохода согласны (ответ уже есть в документе / повтор),
+    # и вопросы, которые закрывали только снятые замечания
+    dropped_ids = {d["id"] for d in dropped}
+    q_dropped, kept_q = [], []
+    for qid, q in qrefs:
+        a, b = v1.get(qid, {}), v2.get(qid, {})
+        rel = [r for r in q.get("related", []) if r]
+        orphan = rel and all(r in dropped_ids for r in rel)
+        if (a.get("action") == "drop" and b.get("action") == "drop") or orphan:
+            q_dropped.append({"question": q["question"][:200],
+                              "reason": "закрывает только снятые замечания" if orphan else
+                              str(a.get("reason") or b.get("reason") or "")[:200]})
+        else:
+            kept_q.append(q)
+    if len(q_dropped) > max(3, len(qrefs) // 2):  # та же защита для вопросов
+        q_dropped, kept_q = [], [q for _, q in qrefs]
+    result["questions"] = kept_q
+    return {"dropped": dropped, "downgraded": downgraded, "questions_dropped": q_dropped}
 
 
 # ---------- Агент 6: уточняющие вопросы ----------
@@ -268,8 +397,17 @@ def ask_clarifying_questions(llm, result_so_far, doc=None):
             })
     order = {"high": 0, "medium": 1, "low": 2}
     qs.sort(key=lambda x: order[x["priority"]])
-    qs, _ = quality.dedupe_by_text(qs, "question", threshold=0.7)
-    return qs[:15]
+    qs, _ = quality.dedupe_by_text(qs, "question", threshold=0.6)
+    seen_opts, seen_rel, uniq = set(), set(), []
+    for q in qs:  # одинаковые варианты ответа или те же закрываемые замечания = тот же вопрос
+        key = tuple(sorted(o.strip().lower() for o in q["options"]))
+        rel = tuple(sorted(q["related"]))
+        if (key and key in seen_opts) or (rel and rel in seen_rel):
+            continue
+        seen_opts.add(key)
+        seen_rel.add(rel)
+        uniq.append(q)
+    return uniq[:15]
 
 
 # ---------- Агент 7: итоговое заключение ----------

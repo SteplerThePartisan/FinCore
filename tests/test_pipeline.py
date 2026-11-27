@@ -45,6 +45,24 @@ class FakeLLM(BaseLLM):
         if agent in ("interface_reviewer", "fintech_reviewer"):
             return {"issues": [{"criterion": "correct", "severity": "major", "quote": "REST type | GET",
                                 "problem": "GET меняет состояние", "recommendation": "Использовать PUT"}]}
+        if agent == "contradiction_hunter":
+            return {"issues": [
+                # повтор уже найденного набором - должен быть отброшен
+                {"criterion": "consistent", "severity": "critical", "related_req_ids": ["R-02", "R-01"],
+                 "quote": "максимум один такой push за календарный месяц",
+                 "quote2": "следующее достижение вызывает push", "problem": "Повтор", "recommendation": "-"},
+                # настоящее противоречие с двумя реальными цитатами - принимается
+                {"criterion": "consistent", "severity": "critical", "related_req_ids": ["R-03", "R-99"],
+                 "quote": "Сервис передаёт push на отправку в течение минуты",
+                 "quote2": "следующее достижение вызывает push независимо от истории предыдущей настройки",
+                 "problem": "Сценарий: ...", "recommendation": "Вариант 1 / Вариант 2"},
+                # второй цитаты нет в документе - отбрасывается
+                {"criterion": "consistent", "severity": "critical", "quote": "Сервис передаёт push",
+                 "quote2": "выдуманная фраза которой нет", "problem": "Ложное", "recommendation": "-"}]}
+        if agent == "critic":
+            # снимаем выдуманное замечание I-01 и понижаем R-02#1
+            return {"verdicts": [{"id": "I-01", "action": "drop", "reason": "ответ есть в документе"},
+                                 {"id": "R-02#1", "action": "downgrade", "new_severity": "major", "reason": "завышено"}]}
         if agent == "clarifier":
             return {"questions": [{"question": "Один push в месяц или после смены порога?", "addressed_to": "Product owner",
                                    "priority": "high", "why": "Блокирует Ф-3/Ф-4", "options": ["один", "после смены"], "related": ["S-01"]}]}
@@ -77,6 +95,15 @@ class PipelineTest(unittest.TestCase):
             self.assertIn(heading, md)
         self.assertIn("цитата не найдена в документе", md)
         self.assertIn("присвоен агентом", md)
+        # агент-критик: снятое замечание ушло из статистики и показано в разделе 4.5
+        self.assertEqual([d["id"] for d in result["critic"]["dropped"]], ["I-01"])
+        self.assertEqual(result["set_findings"]["interface"]["issues"], [])
+        self.assertIn("Перепроверка агентом-критиком", md)
+        self.assertEqual(result["req_reviews"]["R-02"]["issues"][0]["severity"], "major")
+        # охотник: принят только подтверждённый двумя цитатами и не повторяющий набор
+        hunted = [i for i in result["set_findings"]["set"]["issues"] if i.get("evidence") == "two_quotes"]
+        self.assertEqual(len(hunted), 1)
+        self.assertEqual(hunted[0]["related_req_ids"], ["R-03"])
 
     def test_cli_with_fake(self):
         import main as m
@@ -171,3 +198,33 @@ class PdfTest(unittest.TestCase):
         doc = load_document(str(Path(__file__).parent / "fixtures" / "sample_requirements.pdf"))
         self.assertGreater(len(doc.lines), 5)
         self.assertEqual(doc.verify_quote("Сервис передаёт push на отправку в течение минуты"), "exact")
+
+
+class SalvageTest(unittest.TestCase):
+    def test_looping_clarifier_output_is_salvaged(self):
+        broken = '{"questions": [' + ", ".join('{"question": "Q%d"}' % i for i in range(5)) + ', {"question": "Q5", "opt'
+        data = parse_json(broken)
+        self.assertEqual(len(data["questions"]), 5)
+
+
+class CriticVotingTest(unittest.TestCase):
+    def test_disagreeing_passes_change_nothing(self):
+        from validator import agents
+
+        class Flaky(BaseLLM):
+            name = "fake:flaky"
+
+            def generate_json(self, agent, system, user):
+                self.calls += 1  # первый проход хочет снять, второй - оставить
+                act = "drop" if self.calls == 1 else "keep"
+                return {"verdicts": [{"id": "S-01", "action": act}, {"id": "Q1", "action": act}]}
+
+        doc = load_document(str(FIXTURE))
+        issue = {"id": "S-01", "severity": "critical", "criterion": "consistent", "line": "L1",
+                 "quote": "q", "quote_status": "exact", "problem": "p", "related_req_ids": []}
+        result = {"req_reviews": {}, "questions": [{"question": "?", "related": []}],
+                  "set_findings": {"set": {"issues": [issue]}, "interface": {"issues": []}, "fintech": {"issues": []}}}
+        cr = agents.critic_review(Flaky(), doc, result, log=lambda *a: None)
+        self.assertEqual(cr["dropped"], [])
+        self.assertEqual(len(result["set_findings"]["set"]["issues"]), 1)
+        self.assertEqual(len(result["questions"]), 1)
